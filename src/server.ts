@@ -1,0 +1,331 @@
+// memcore MCP server v0.2 —— 守则的强制点（TypeScript 版）
+// 五个工具：mem_evidence / mem_stage / mem_search / mem_read / mem_report
+// 刻意没有：写精品区、删除、UPDATE 证据区 —— 工具面里不存在的操作，agent 做不了
+// 底座：真 PostgreSQL（连接见 db.ts；schema 由 init-pg 建）
+import { createHash } from 'node:crypto';
+import type { Pool } from 'pg';
+import { pool } from './db.js';
+
+const db: Pool = pool();
+db.on('error', () => {}); // Postgres 断连/重启时不让未处理 error 事件炸掉 server，池会在下次查询时重建连接
+await db.query('SELECT 1'); // 启动即验连（连不上直接崩，不静默降级）
+
+// ---------- 工具参数类型 ----------
+type SourceType = 'web' | 'chat' | 'doc' | 'tool' | 'other';
+
+interface MemEvidenceArgs {
+  source_url: string;
+  source_type: SourceType;
+  content?: string;
+  note?: string;
+}
+interface MemStageArgs {
+  content: string;
+  summary?: string;
+  topic?: string;
+  scope?: string;
+  source_desc?: string;
+  source_evidence_id?: number;
+  actor?: string;
+}
+interface MemSearchArgs {
+  query: string;
+  scope?: string;
+}
+interface MemReadArgs {
+  id: number;
+  area: 'core' | 'staging' | 'evidence';
+}
+type MemReportArgs = Record<string, never>;
+
+// ---------- 工具定义 ----------
+interface ToolDef<A> {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+const TOOLS: ToolDef<never>[] = [
+  {
+    name: 'mem_evidence',
+    description: '写证据区（append-only，原始素材+出处）。任何记忆入库前，来源可先落这里。',
+    inputSchema: {
+      type: 'object',
+      required: ['source_url', 'source_type'],
+      properties: {
+        source_url: { type: 'string', description: '出处链接；纯对话来源写 user:对话:<日期>' },
+        source_type: { type: 'string', enum: ['web', 'chat', 'doc', 'tool', 'other'] },
+        content: { type: 'string', description: '原始素材原文（可空）' },
+        note: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'mem_stage',
+    description:
+      '写暂存区（AI 自动沉淀的唯一入口）。守则四问先行：一次性指令/猜测/无出处的内容不要调本工具。精品区没有工具通道，升格走人工 promote。',
+    inputSchema: {
+      type: 'object',
+      required: ['content', 'summary', 'topic', 'source_desc'],
+      properties: {
+        content: { type: 'string', description: '记忆正文' },
+        summary: { type: 'string', description: '一行摘要（必填，索引载体）' },
+        topic: { type: 'string', description: '主题归类，如 构建/凭据/偏好' },
+        scope: { type: 'string', description: '适用范围，默认 general；限定某项目/环境时写明' },
+        source_desc: { type: 'string', description: '来源描述（必填，无元数据不入库）' },
+        source_evidence_id: { type: 'integer', description: '证据区条目 id（有则填）' },
+        actor: { type: 'string', description: '调用方标识，如 agent:opencode-local' },
+      },
+    },
+  },
+  {
+    name: 'mem_search',
+    description:
+      '查记忆索引。只返回 summary（一行一条），命中后用 mem_read 拉全文。精品区命中会计次（衰减依据）。',
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: { query: { type: 'string' }, scope: { type: 'string' } },
+    },
+  },
+  {
+    name: 'mem_read',
+    description: '按 id 拉全文（含出处链）。area: core | staging | evidence。',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'area'],
+      properties: {
+        id: { type: 'integer' },
+        area: { type: 'string', enum: ['core', 'staging', 'evidence'] },
+      },
+    },
+  },
+  {
+    name: 'mem_report',
+    description: '库况报告：各区数量、暂存区高频候选（升格素材）、精品区未开白名单清单。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+];
+
+// ---------- 工具实现 ----------
+const norm = (s: string | null | undefined): string => (s || '').replace(/\s+/g, ' ').trim();
+const hash = (s: string): string =>
+  createHash('sha256').update(norm(s).toLowerCase()).digest('hex').slice(0, 32);
+
+async function log(actor: string, action: string, table: string, rowId: number | null, detail: string | null): Promise<void> {
+  await db.query('INSERT INTO write_log (actor, action, table_name, row_id, detail) VALUES ($1,$2,$3,$4,$5)', [
+    actor,
+    action,
+    table,
+    rowId ?? null,
+    detail ?? null,
+  ]);
+}
+
+type QueryResult = { rows: Record<string, any>[] };
+
+async function memEvidence(p: MemEvidenceArgs, actor: string): Promise<{ evidence_id: number; verified: boolean }> {
+  const r: QueryResult = await db.query(
+    'INSERT INTO evidence (source_url, source_type, content, note) VALUES ($1,$2,$3,$4) RETURNING id',
+    [p.source_url, p.source_type, p.content ?? null, p.note ?? null],
+  );
+  const id = r.rows[0].id as number;
+  await log(actor, 'stage', 'evidence', id, p.source_url);
+  return { evidence_id: id, verified: true };
+}
+
+async function memStage(p: MemStageArgs, actor: string): Promise<{ id: number; merged: boolean; verified: boolean }> {
+  // 结构类守则：无元数据不入库 —— content/summary / source_desc 缺失直接拒绝
+  if (!norm(p.content)) {
+    await log(actor, 'reject', 'staging_memories', null, 'empty content');
+    throw new Error('守则拒绝：content 为空');
+  }
+  const entries: [string, string | undefined][] = [
+    ['summary', p.summary],
+    ['source_desc', p.source_desc],
+    ['topic', p.topic],
+  ];
+  for (const [k, v] of entries) {
+    if (!norm(v)) {
+      await log(actor, 'reject', 'staging_memories', null, `missing ${k}`);
+      throw new Error(`守则拒绝：缺少 ${k}（无元数据不入库）`);
+    }
+  }
+  // 原子归并：并发写同内容时由 PG 唯一索引兜底（ON CONFLICT 升计数），不靠先查后插
+  const h = hash(p.content);
+  const r: QueryResult = await db.query(
+    `INSERT INTO staging_memories (content, summary, topic, scope, source_evidence_id, source_desc, content_hash)
+     VALUES ($1,$2,$3,$4,$5,$6,$7)
+     ON CONFLICT (content_hash, topic) WHERE status <> 'promoted'
+     DO UPDATE SET occurrence_count = staging_memories.occurrence_count + 1,
+                   status = 'active', updated_at = now()
+     RETURNING id, (xmax = 0) AS inserted`,
+    [p.content, norm(p.summary), p.topic, norm(p.scope) || 'general', p.source_evidence_id ?? null, p.source_desc, h],
+  );
+  const id = r.rows[0].id as number;
+  const inserted = r.rows[0].inserted as boolean;
+  const merged = !inserted;
+  // 验货再说成了：写后读回确认
+  const back: QueryResult = await db.query('SELECT id FROM staging_memories WHERE id=$1', [id]);
+  await log(actor, 'stage', 'staging_memories', id, merged ? 'merged' : 'new');
+  return { id, merged, verified: back.rows.length === 1 };
+}
+
+async function memSearch(
+  p: MemSearchArgs,
+  actor: string,
+): Promise<{ hint: string; core: Record<string, any>[]; staging: Record<string, any>[] }> {
+  const words = [...new Set(norm(p.query).split(/\s+/).filter(Boolean))];
+  if (!words.length) throw new Error('query 为空');
+  const params: string[] = [];
+  if (p.scope) params.push(p.scope);
+  const clauses = words.map((w) => {
+    params.push('%' + w + '%');
+    const i = params.length;
+    return `(summary ILIKE $${i} OR content ILIKE $${i})`;
+  });
+  const where = clauses.join(' AND ');
+  const scopeClause = p.scope ? `AND (scope = $1 OR scope = 'general')` : '';
+  const coreRows = (
+    await db.query(
+      `SELECT id, summary, topic, scope, inject FROM core_memories WHERE status='active' ${scopeClause} AND ${where}`,
+      params,
+    )
+  ).rows;
+  for (const row of coreRows) {
+    await db.query('UPDATE core_memories SET last_hit_at = now(), hit_count = hit_count + 1 WHERE id = $1', [row.id]);
+  }
+  const stagingRows = (
+    await db.query(
+      `SELECT id, summary, topic, occurrence_count FROM staging_memories WHERE status='active' ${scopeClause} AND ${where}`,
+      params,
+    )
+  ).rows;
+  await log(actor, 'search', 'core_memories', null, p.query);
+  return {
+    hint: '只回了 summary；要正文用 mem_read。core.inject=false 的条目表示未开主动注入白名单。',
+    core: coreRows,
+    staging: stagingRows,
+  };
+}
+
+async function memRead(
+  p: MemReadArgs,
+  actor: string,
+): Promise<{ found: boolean; row?: Record<string, any>; evidence?: Record<string, any> | string | null }> {
+  const table = { core: 'core_memories', staging: 'staging_memories', evidence: 'evidence' }[p.area];
+  if (!table) throw new Error('area 必须是 core|staging|evidence');
+  const r: QueryResult = await db.query(`SELECT * FROM ${table} WHERE id=$1`, [p.id]);
+  if (!r.rows.length) return { found: false };
+  let source: Record<string, any> | null = null;
+  const row = r.rows[0];
+  if (row.source_evidence_id) {
+    const e: QueryResult = await db.query('SELECT id, source_url, source_type FROM evidence WHERE id=$1', [
+      row.source_evidence_id,
+    ]);
+    source = e.rows[0] ?? null;
+  }
+  await log(actor, 'read', table, p.id, null);
+  return { found: true, row, evidence: source ?? row.source_desc ?? null };
+}
+
+async function memReport(_p: MemReportArgs, actor: string): Promise<Record<string, unknown>> {
+  const c = async (sql: string): Promise<number> => (await db.query(sql)).rows[0].n;
+  const report: Record<string, unknown> = {
+    evidence: await c('SELECT count(*)::int n FROM evidence'),
+    staging_active: await c(`SELECT count(*)::int n FROM staging_memories WHERE status='active'`),
+    core_active: await c(`SELECT count(*)::int n FROM core_memories WHERE status='active'`),
+    core_injectable: await c(`SELECT count(*)::int n FROM core_memories WHERE status='active' AND inject=true`),
+    升格候选_暂存区高频: (
+      await db.query(
+        `SELECT id, summary, topic, occurrence_count, source_desc FROM staging_memories
+         WHERE status='active' AND occurrence_count > 1 ORDER BY occurrence_count DESC LIMIT 10`,
+      )
+    ).rows,
+    最近写入: (
+      await db.query('SELECT ts, actor, action, table_name, row_id FROM write_log ORDER BY ts DESC LIMIT 15')
+    ).rows,
+  };
+  await log(actor, 'report', 'write_log', null, null);
+  return report;
+}
+
+// ---------- MCP stdio（newline-delimited JSON-RPC）----------
+const SERVER_INFO = { name: 'memcore', version: '0.2.0' } as const;
+
+interface RpcMessage {
+  jsonrpc?: string;
+  id?: number | string | null;
+  method?: string;
+  params?: any;
+}
+
+type Handler = (p: any, actor: string) => Promise<unknown>;
+const impl: Record<string, Handler> = {
+  mem_evidence: memEvidence,
+  mem_stage: memStage,
+  mem_search: memSearch,
+  mem_read: memRead,
+  mem_report: memReport,
+};
+
+function ok(id: RpcMessage['id'], result: unknown): void {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+}
+function err(id: RpcMessage['id'], code: number, message: string): void {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n');
+}
+
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (d: string) => {
+  buf += d;
+  let i: number;
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, i).trim();
+    buf = buf.slice(i + 1);
+    if (!line) continue;
+    handle(line).catch((e: Error) => console.error('[memcore]', e.message));
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+
+async function handle(line: string): Promise<void> {
+  let msg: RpcMessage;
+  try {
+    msg = JSON.parse(line) as RpcMessage;
+  } catch {
+    return;
+  }
+  const { id, method, params } = msg;
+  if (method === 'initialize') {
+    return ok(id, {
+      protocolVersion: params?.protocolVersion ?? '2024-11-05',
+      capabilities: { tools: {} },
+      serverInfo: SERVER_INFO,
+      instructions:
+        'memcore 是共享持久记忆库（精品经验与行为记忆）。检索纪律：用户问到「之前/记住/约定/口令/经验/怎么解决的」类问题时，必须先调 mem_search——其他记忆源（OpenViking/自动注入）命中不代表 memcore 没有，两边是独立库；mem_search 命中后用 mem_read 拉全文再回答。写入纪律：沉淀经验走 mem_stage（无元数据不入库、密钥不入库）；精品区无工具通道，由人工升格。',
+    });
+  }
+  if (method === 'notifications/initialized' || method?.startsWith('notifications/')) return;
+  if (method === 'tools/list') {
+    return ok(id, {
+      tools: TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+    });
+  }
+  if (method === 'tools/call') {
+    const tool = TOOLS.find((t) => t.name === params?.name);
+    if (!tool) return err(id, -32602, `unknown tool: ${params?.name}`);
+    const fn = impl[tool.name];
+    const actor: string = params?.arguments?.actor ?? 'agent:unknown';
+    try {
+      const result = await fn({ ...params.arguments }, actor);
+      return ok(id, { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      return ok(id, { content: [{ type: 'text', text: 'ERROR: ' + message }], isError: true });
+    }
+  }
+  if (method === 'ping') return ok(id, {});
+  return err(id, -32601, 'method not found: ' + method);
+}

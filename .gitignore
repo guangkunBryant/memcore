@@ -1,0 +1,17 @@
+# 本地运行时产物
+node_modules/
+dist/
+data/
+pgdata/
+pgsql/
+pg.log
+mutation-out/
+
+# 旧 JS 归档（不入公开仓）
+legacy/
+
+# 凭据与临时文件
+pgpass.txt
+*.session.json
+fix_verify.txt
+rr.txt
