@@ -1,11 +1,14 @@
 ﻿// adversarial.mjs —— 对抗性测试：协议脏数据 / 注入面 / 竞态 / 崩溃恢复 / Postgres 重启
+// （隔离在 memcore_test 库，绝不 TRUNCATE 真库；显式 MEMCORE_PG_URL 时尊重测试者目标）
 import { spawn, spawnSync } from 'node:child_process';
 import pg from 'pg';
 import { fileURLToPath } from 'node:url';
+import { ensureTestDb, TEST_PG_URL } from './test-db.mjs';
 
 const SERVER = fileURLToPath(new URL('./dist/server.js', import.meta.url));
 const PROMOTE = fileURLToPath(new URL('./dist/promote.js', import.meta.url));
-const PG_URL = process.env.MEMCORE_PG_URL || 'postgres://memcore:memcore@127.0.0.1:5433/memcore';
+const PG_URL = TEST_PG_URL;
+await ensureTestDb();
 const PG_BIN = 'C:\\Users\\sunzy\\memcore\\pgsql\\bin';
 
 let pass = 0, fail = 0; const failures = [];
@@ -33,7 +36,7 @@ const dbq = async (sql, params) => {
 await dbq('TRUNCATE write_log, core_memories, staging_memories, evidence RESTART IDENTITY');
 
 function startServer() {
-  const proc = spawn(process.execPath, [SERVER], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const proc = spawn(process.execPath, [SERVER], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, MEMCORE_PG_URL: PG_URL } });
   let buf = ''; const pending = new Map(); let nextId = 1;
   proc.stdout.setEncoding('utf8');
   proc.stderr.on('data', () => {});

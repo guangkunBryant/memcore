@@ -251,7 +251,7 @@ async function memReport(_p: MemReportArgs, actor: string): Promise<Record<strin
 }
 
 // ---------- MCP stdio（newline-delimited JSON-RPC）----------
-const SERVER_INFO = { name: 'memcore', version: '0.2.0' } as const;
+const SERVER_INFO = { name: 'memcore', version: '0.2.1' } as const;
 
 interface RpcMessage {
   jsonrpc?: string;
@@ -304,7 +304,7 @@ async function handle(line: string): Promise<void> {
       capabilities: { tools: {} },
       serverInfo: SERVER_INFO,
       instructions:
-        'memcore 是共享持久记忆库（精品经验与行为记忆）。检索纪律：用户问到「之前/记住/约定/口令/经验/怎么解决的」类问题时，必须先调 mem_search——其他记忆源（OpenViking/自动注入）命中不代表 memcore 没有，两边是独立库；mem_search 命中后用 mem_read 拉全文再回答。写入纪律：沉淀经验走 mem_stage（无元数据不入库、密钥不入库）；精品区无工具通道，由人工升格。',
+        'memcore 是共享持久记忆库（精品经验与行为记忆）。检索纪律：用户问到「之前/记住/约定/口令/经验/怎么解决的」类问题时，必须先调 mem_search——其他记忆源（OpenViking/自动注入）命中不代表 memcore 没有，两边是独立库；mem_search 命中后用 mem_read 拉全文再回答。写入纪律（报告制）：默认不自动写库，收尾时向用户报告一句「这次的 <经验> 要入库吗？」等人拍板——用户说记，提示用户本人跑 promote.js --direct（agent 不能代跑）；用户说先攒着，才调 mem_stage 进待定箱（无元数据不入库、密钥不入库）。精品区无工具通道，由人工升格。',
     });
   }
   if (method === 'notifications/initialized' || method?.startsWith('notifications/')) return;

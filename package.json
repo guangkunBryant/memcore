@@ -1,6 +1,6 @@
 {
   "name": "memcore",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "精品上下文记忆库：守则的强制点（真 PostgreSQL + MCP + 人工升格 CLI）",
   "type": "module",
   "engines": {

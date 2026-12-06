@@ -3,10 +3,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import pg from 'pg';
 import { fileURLToPath } from 'node:url';
+import { ensureTestDb, TEST_PG_URL } from './test-db.mjs';
 
 const SERVER = fileURLToPath(new URL('./dist/server.js', import.meta.url));
 const PROMOTE = fileURLToPath(new URL('./dist/promote.js', import.meta.url));
-const PG_URL = process.env.MEMCORE_PG_URL || 'postgres://memcore:memcore@127.0.0.1:5433/memcore';
+// 测试默认隔离在 memcore_test 库（绝不 TRUNCATE 真库）；显式 MEMCORE_PG_URL 时尊重测试者目标
+const PG_URL = TEST_PG_URL;
+await ensureTestDb();
 
 // ---------- 基础设施 ----------
 let pass = 0, fail = 0;
@@ -23,7 +26,7 @@ await db.connect();
 
 // MCP 客户端工厂（每次 spawn 一个新 server 进程 = 一次真实重启）
 async function startServer() {
-  const proc = spawn(process.execPath, [SERVER], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const proc = spawn(process.execPath, [SERVER], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, MEMCORE_PG_URL: PG_URL } });
   let buf = '';
   const pending = new Map();
   let nextId = 1;
@@ -182,6 +185,40 @@ console.log('== D. 人工升格通道 ==');
   check('D5', '升格后同内容重进暂存区', r5.text.merged === false && st5 === 'active');
   const d6 = await promote(['--staging-id', '2', '--by', 'sunzy']);
   check('D6', '已升格条目重复升格被拒', d6.code !== 0 && d6.out.includes('不允许重复升格'));
+
+  // v0.2.1 direct 直传通道（DESIGN-v0.2.1.md）
+  const coreCntPre = (await db.query('SELECT count(*)::int n FROM core_memories')).rows[0].n;
+  const d7 = await promote(['--direct', '--content', 'D7 直传内容', '--summary', 'D7摘要', '--topic', '测试', '--by', 'sunzy']);
+  const d7row = (await db.query(
+    "SELECT id::int, summary, source_desc, promoted_by, inject, status FROM core_memories WHERE summary='D7摘要' ORDER BY id DESC LIMIT 1",
+  )).rows[0];
+  const d7log = (await db.query(
+    "SELECT count(*)::int n FROM write_log WHERE action='promote_direct' AND row_id=$1 AND actor='human:sunzy'",
+    [String(d7row?.id ?? -1)],
+  )).rows[0].n;
+  check('D7', 'direct 正常入库+留痕', d7.code === 0 && !!d7row && d7row.status === 'active' && d7row.promoted_by === 'human:sunzy'
+    && d7row.inject === false && d7row.source_desc.includes('人工直传') && d7log === 1,
+    `id=${d7row?.id} log=${d7log}`);
+  check('D7b', 'direct 入库计数正确', (await db.query('SELECT count(*)::int n FROM core_memories')).rows[0].n === coreCntPre + 1);
+
+  const d8 = await promote(['--direct', '--content', 'D8 缺摘要', '--topic', '测试', '--by', 'sunzy']);
+  const d8n = (await db.query("SELECT count(*)::int n FROM core_memories WHERE summary LIKE 'D8%'")).rows[0].n;
+  check('D8', 'direct 缺元数据被拒', d8.code !== 0 && d8.out.includes('无元数据不入库') && d8n === 0);
+
+  const d9 = await promote(['--direct', '--content', 'D9 agent 代跑', '--summary', 'D9摘要', '--topic', '测试', '--by', 'agent:opencode']);
+  const d9n = (await db.query("SELECT count(*)::int n FROM core_memories WHERE summary='D9摘要'")).rows[0].n;
+  check('D9', 'direct agent 身份被拒', d9.code !== 0 && d9.out.includes('必须是人名') && d9n === 0);
+
+  const ev = await S.call('mem_evidence', { source_url: 'test:D10', source_type: 'tool', content: 'D10 证据', note: 'direct 外键' });
+  const d10 = await promote(['--direct', '--content', 'D10 带出处直传', '--summary', 'D10摘要', '--topic', '测试', '--by', 'sunzy', '--evidence-id', String(ev.text.evidence_id)]);
+  const d10row = (await db.query("SELECT source_evidence_id::int eid FROM core_memories WHERE summary='D10摘要' ORDER BY id DESC LIMIT 1")).rows[0];
+  check('D10', 'direct 挂证据出处链', d10.code === 0 && d10row?.eid === ev.text.evidence_id, `eid=${d10row?.eid}`);
+  const d10bad = await promote(['--direct', '--content', 'D10b 坏外键', '--summary', 'D10b摘要', '--topic', '测试', '--by', 'sunzy', '--evidence-id', '999999']);
+  const d10bn = (await db.query("SELECT count(*)::int n FROM core_memories WHERE summary='D10b摘要'")).rows[0].n;
+  check('D10b', 'direct 证据外键不存在被拒', d10bad.code !== 0 && d10bn === 0);
+
+  const d11 = await promote(['--direct', '--content', 'D7 直传内容', '--summary', 'D11 重复摘要', '--topic', '测试', '--by', 'sunzy']);
+  check('D11', 'direct 同内容重复被拒', d11.code !== 0 && d11.out.includes('重复入库') && d11.out.includes(`#${d7row.id}`));
 }
 
 console.log('== E. 出口白名单 ==');

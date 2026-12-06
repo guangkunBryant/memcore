@@ -15,3 +15,4 @@ pgpass.txt
 *.session.json
 fix_verify.txt
 rr.txt
+backups/

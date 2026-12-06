@@ -1,7 +1,9 @@
-// 冒烟测试：以 MCP 客户端身份把 server.mjs 全工具链跑一遍
+// 冒烟测试：以 MCP 客户端身份把 server 全工具链跑一遍（隔离在 memcore_test 库，不碰真库）
 import { spawn } from 'node:child_process';
+import { ensureTestDb, TEST_PG_URL } from './test-db.mjs';
 
-const proc = spawn(process.execPath, [new URL('./dist/server.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], { stdio: ['pipe', 'pipe', 'inherit'] });
+await ensureTestDb();
+const proc = spawn(process.execPath, [new URL('./dist/server.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, MEMCORE_PG_URL: TEST_PG_URL } });
 let buf = '';
 const pending = new Map();
 let nextId = 1;

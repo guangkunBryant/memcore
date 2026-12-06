@@ -1,0 +1,4 @@
+interface:
+  display_name: "整理任务经验与记忆"
+  short_description: "从任务会话提炼可追溯的经验或记忆，生成供人选择和发布的草稿"
+  default_prompt: "使用 $memcore-curate 整理本次任务，保留证据与适用条件，生成供我审阅的草稿。"
