@@ -219,6 +219,32 @@ console.log('== D. 人工升格通道 ==');
 
   const d11 = await promote(['--direct', '--content', 'D7 直传内容', '--summary', 'D11 重复摘要', '--topic', '测试', '--by', 'sunzy']);
   check('D11', 'direct 同内容重复被拒', d11.code !== 0 && d11.out.includes('重复入库') && d11.out.includes(`#${d7row.id}`));
+
+  // v0.2.2 created_by 归因链（provenance 展示用，不做检索隔离）
+  const d12 = await S.call('mem_stage', { content: 'D12 归因经验', summary: 'D12摘要', topic: '测试D12', source_desc: '首个写入者', actor: 'agent:e2e-writer' });
+  const d12row = (await db.query("SELECT created_by FROM staging_memories WHERE id=$1", [d12.text.id])).rows[0];
+  check('D12', 'stage 记录首创作者', d12row?.created_by === 'agent:e2e-writer', `created_by=${d12row?.created_by}`);
+
+  const d12b = await S.call('mem_stage', { content: 'D12 归因经验', summary: 'D12摘要', topic: '测试D12', source_desc: '第二个写入者', actor: 'agent:other-writer' });
+  const d12brow = (await db.query("SELECT created_by, occurrence_count::int n FROM staging_memories WHERE id=$1", [d12.text.id])).rows[0];
+  check('D12b', '归并不覆盖首创作者', d12b.text.merged === true && d12brow.created_by === 'agent:e2e-writer' && d12brow.n === 2,
+    `created_by=${d12brow?.created_by} n=${d12brow?.n}`);
+
+  const d13 = await promote(['--direct', '--content', 'D13 直传归因', '--summary', 'D13摘要', '--topic', '测试', '--by', 'sunzy']);
+  const d13row = (await db.query("SELECT created_by, promoted_by FROM core_memories WHERE summary='D13摘要' ORDER BY id DESC LIMIT 1")).rows[0];
+  check('D13', 'direct created_by=直传者', d13.code === 0 && d13row?.created_by === 'human:sunzy' && d13row?.promoted_by === 'human:sunzy',
+    `created_by=${d13row?.created_by}`);
+
+  const d14 = await promote(['--staging-id', String(d12.text.id), '--by', 'sunzy']);
+  const d14row = (await db.query("SELECT created_by, promoted_by FROM core_memories WHERE summary='D12摘要' ORDER BY id DESC LIMIT 1")).rows[0];
+  check('D14', '升格继承首创作者归因', d14.code === 0 && d14row?.created_by === 'agent:e2e-writer' && d14row?.promoted_by === 'human:sunzy',
+    `created_by=${d14row?.created_by} promoted_by=${d14row?.promoted_by}`);
+
+  const d15 = await S.call('mem_stage', { content: 'D15 检索归因', summary: 'D15摘要', topic: '测试D15', source_desc: '检索归因验证', actor: 'agent:e2e-searcher' });
+  const d15s = await S.call('mem_search', { query: 'D15摘要' });
+  const d15hit = d15s.text.staging.find(r => r.id === d15.text.id);
+  check('D15', 'search 结果带归因字段', d15hit ? d15hit.created_by === 'agent:e2e-searcher' : false,
+    `created_by=${d15hit?.created_by}`);
 }
 
 console.log('== E. 出口白名单 ==');

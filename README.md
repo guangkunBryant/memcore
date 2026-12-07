@@ -7,7 +7,7 @@
 
 - 语言：TypeScript（Node ≥ 20），唯一运行依赖 `pg` + 一个 PostgreSQL 17
 - 形态：MCP server（agent 通道）+ CLI（人工通道）+ 三层测试脚本
-- 当前版本：v0.2.1（双通道入库：direct 直传 + 暂存区待定箱）
+- 当前版本：v0.2.2（双通道入库 + created_by 归因链）
 
 ## 设计原则
 
@@ -45,6 +45,12 @@ flowchart LR
 | `staging_memories` | 暂存区（待定箱） | 经人指示可写 | 无元数据不入库（NOT NULL）、同内容去重 + 出现计数、**不注入任何会话** |
 | `core_memories` | 精品区 | **无工具通道** | 入库/升格需人工（`promoted_by` 校验）、出口白名单（`inject`）、软删归档 |
 | `write_log` | 日志 | 不可写 | 每次操作留痕（含检索） |
+
+**归因链（v0.2.2 `created_by`）**：暂存区记录首创作者（归并时不覆盖）；
+升格时精品区 `created_by` 继承首创作者、`promoted_by` 仍是升格人，两者分离；
+direct 直传时两者同为直传者。归因只用于 provenance 展示与审计对账，
+**不做检索隔离**——任何接入方都可召回暂存区条目（by design），撤回/删除则
+没有任何工具通道。
 
 关键数据流：
 
@@ -153,6 +159,9 @@ node dist/init-pg.js
 
 - [x] v0.2：TS 迁移 + 命中率修复（instructions 字段）+ 三层测试全绿
 - [x] v0.2.1：双通道入库（direct 直传 + 待定箱）+ agent 报告制 + curate 整理 skill
+- [x] v0.2.2：created_by 归因链（首创作者/升格人分离）+ 跨 agent 端到端召回实测
+  （Orca 派发 opencode2 最简真人提示词，5 条活动运营种子 5/5 全召回、要点零幻觉，
+  见 TESTREPORT.md 第十一章）
 - [ ] v0.3：scope 分权（个人暂存私有 → 团队 → general）、supersede 冲突状态标记（版本化
   revisions，参考 cognee FactConflict）、战绩自动积累（反馈权重记账）、evidence_grade 正式成列
 - [ ] pgvector 检索（>1 万条再上，schema 已留口子）

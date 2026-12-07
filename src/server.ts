@@ -152,15 +152,16 @@ async function memStage(p: MemStageArgs, actor: string): Promise<{ id: number; m
     }
   }
   // 原子归并：并发写同内容时由 PG 唯一索引兜底（ON CONFLICT 升计数），不靠先查后插
+  // created_by 只在首次插入时落（归并不覆盖）——保留首创作者归因
   const h = hash(p.content);
   const r: QueryResult = await db.query(
-    `INSERT INTO staging_memories (content, summary, topic, scope, source_evidence_id, source_desc, content_hash)
-     VALUES ($1,$2,$3,$4,$5,$6,$7)
+    `INSERT INTO staging_memories (content, summary, topic, scope, source_evidence_id, source_desc, content_hash, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
      ON CONFLICT (content_hash, topic) WHERE status <> 'promoted'
      DO UPDATE SET occurrence_count = staging_memories.occurrence_count + 1,
                    status = 'active', updated_at = now()
      RETURNING id, (xmax = 0) AS inserted`,
-    [p.content, norm(p.summary), p.topic, norm(p.scope) || 'general', p.source_evidence_id ?? null, p.source_desc, h],
+    [p.content, norm(p.summary), p.topic, norm(p.scope) || 'general', p.source_evidence_id ?? null, p.source_desc, h, actor],
   );
   const id = r.rows[0].id as number;
   const inserted = r.rows[0].inserted as boolean;
@@ -197,7 +198,7 @@ async function memSearch(
   }
   const stagingRows = (
     await db.query(
-      `SELECT id, summary, topic, occurrence_count FROM staging_memories WHERE status='active' ${scopeClause} AND ${where}`,
+      `SELECT id, summary, topic, occurrence_count, created_by FROM staging_memories WHERE status='active' ${scopeClause} AND ${where}`,
       params,
     )
   ).rows;
@@ -238,7 +239,7 @@ async function memReport(_p: MemReportArgs, actor: string): Promise<Record<strin
     core_injectable: await c(`SELECT count(*)::int n FROM core_memories WHERE status='active' AND inject=true`),
     升格候选_暂存区高频: (
       await db.query(
-        `SELECT id, summary, topic, occurrence_count, source_desc FROM staging_memories
+        `SELECT id, summary, topic, occurrence_count, source_desc, created_by FROM staging_memories
          WHERE status='active' AND occurrence_count > 1 ORDER BY occurrence_count DESC LIMIT 10`,
       )
     ).rows,
@@ -251,7 +252,7 @@ async function memReport(_p: MemReportArgs, actor: string): Promise<Record<strin
 }
 
 // ---------- MCP stdio（newline-delimited JSON-RPC）----------
-const SERVER_INFO = { name: 'memcore', version: '0.2.1' } as const;
+const SERVER_INFO = { name: 'memcore', version: '0.2.2' } as const;
 
 interface RpcMessage {
   jsonrpc?: string;

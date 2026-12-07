@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS staging_memories (   -- 暂存区：AI 自动沉淀�
   source_desc        TEXT NOT NULL,             -- 来源描述（缺了 INSERT 直接被拒）
   content_hash       TEXT NOT NULL,             -- 归并去重用
   occurrence_count   INTEGER NOT NULL DEFAULT 1,-- 再出现 +1，攒够才谈升格
+  created_by         TEXT NOT NULL DEFAULT 'agent:unknown', -- 首创作者归因（provenance 展示用，不做检索隔离）；归并时保留首创作者
   status             TEXT NOT NULL DEFAULT 'active',   -- active | discarded
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS staging_memories (   -- 暂存区：AI 自动沉淀�
 ALTER TABLE staging_memories DROP CONSTRAINT IF EXISTS staging_memories_content_hash_topic_key;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_staging_active
   ON staging_memories (content_hash, topic) WHERE status <> 'promoted';
+ALTER TABLE staging_memories ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT 'agent:unknown';
 
 CREATE TABLE IF NOT EXISTS core_memories (      -- 精品区：仅人工通道写入（promote.mjs）
   id                 SERIAL PRIMARY KEY,
@@ -41,6 +43,7 @@ CREATE TABLE IF NOT EXISTS core_memories (      -- 精品区：仅人工通道�
   source_evidence_id INTEGER REFERENCES evidence(id),
   source_desc        TEXT NOT NULL,
   promoted_by        TEXT NOT NULL,             -- 必须是人名；agent 调用会被 promote.mjs 拒绝
+  created_by         TEXT NOT NULL DEFAULT 'unknown', -- 原始创作者归因（direct=人工直传者；升格=继承暂存区首创作者）；provenance 展示用，不做访问控制
   promoted_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
   inject             BOOLEAN NOT NULL DEFAULT false,  -- 出口白名单：默认静默
   last_hit_at        TIMESTAMPTZ,               -- 检索命中即刷新（衰减依据）
@@ -48,6 +51,7 @@ CREATE TABLE IF NOT EXISTS core_memories (      -- 精品区：仅人工通道�
   status             TEXT NOT NULL DEFAULT 'active',   -- active | archived（衰减降级，软删）
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE core_memories ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT 'unknown';
 
 CREATE TABLE IF NOT EXISTS write_log (          -- 操作日志：谁/何时/动了什么（agent 碰不到）
   id    SERIAL PRIMARY KEY,

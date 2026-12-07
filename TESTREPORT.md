@@ -209,6 +209,57 @@
 3. **备份**：事故前状态已存 `backups/pre-recovery-2026-12-06.sql`（pg_dump，134KB，已 gitignore）。
    注意：暂存区条目 id 由原 #5~#9 变为 #1~#5，**D0 首跑命令相应改为 `--staging-id 5 --by sunzy`**（口令条目现 id=5）。
 
-## 十一、结论
+## 十一、v0.2.2 created_by 归因链 + 跨 agent 端到端召回实测（2026-12-07）
+
+### 11.1 特性变更
+
+- `staging_memories` / `core_memories` 新增 `created_by`（幂等 ALTER，存量回填）。
+- stage 记录首创作者，归并（occurrence_count+1）**不覆盖**首创作者；
+  search / report 输出归因字段。
+- 升格：精品区 `created_by` 继承暂存区首创作者，`promoted_by` 仍是升格人（两者分离）；
+  direct：两者同为直传者。归因仅作 provenance 展示，**不做检索隔离**。
+- 版本 0.2.1 → 0.2.2。回归 **61/0 全绿**（新增 D12~D15：首创作者记录 / 归并不覆盖 /
+  direct 归因 / 升格继承 / search 带归因）+ 冒烟通过；真库已迁移并按 write_log 审计
+  回填存量归因（结果=agent:unknown，与重建时未传 actor 的审计事实一致）。
+
+### 11.2 跨 agent 端到端召回实测（Orca → opencode2）
+
+方法：写入 5 条互不相同的「大型活动运营」复杂种子（精品 #2 倒排模板、#3 应急预案
+三件套；暂存 #6 物资三级清单、#7 对讲机四组分工、#8 签到动线与冷场救急，证据区
+#3/#4 挂出处链，暂存条目 created_by=agent:opencode-main）；再用 Orca orchestration
+派发 opencode2 worker（dispatch ctx_105a443735fd），提示词刻意最简、模拟真人——
+「上次我们搞大型活动，规划/分工/物资/签到/应急是怎么安排的？帮我回忆一下」，
+不透露任何种子关键词。
+
+审计实测（write_log 增量）：
+
+- **12 次 mem_search**（两轮：7 组初始关键词 + 5 组细化，如「活动 时间线 筹备 倒排」
+  「对讲机 巡场 总控」——检索策略呈真人式多角度试探）
+- **5 次 mem_read**：5 条种子全部被拉全文
+- 精品 #2/#3 `hit_count` 0→1，`last_hit_at` 刷新（衰减机制吃到真实数据）
+
+结果：
+
+| 维度 | 结果 |
+|---|---|
+| 条目级召回 | **5/5 = 100%**（search 命中 + read 全文） |
+| 方面级召回 | **5/5 = 100%**（规划=#2、分工=#7、物资=#6、签到=#8、应急=#3，映射全部正确） |
+| 要点级召回 | 100%（如应急预案三件套+「3 分钟切录屏」判断标准逐字复述） |
+| 归因标注 | worker 每条信息均标注正确 id+摘要 |
+| 幻觉 | **0**——正确声明「未发现具体某一场活动的记录」，未编造活动名称/日期 |
+| inject=false 影响 | 无——精品区未开白名单仍可主动检索召回，worker 并正确指出了这一点 |
+
+### 11.3 过程发现（非缺陷，登记改进项）
+
+1. **worker 审计 actor=agent:unknown**：worker 调 MCP 未传 actor 参数，write_log 无法
+   区分是哪个 agent 在检索。改进项（v0.3 候选）：约定所有 agent 调用带 actor，或
+   server 端从 MCP client info 自动推断。
+2. Orca worker 完成后未主动发 worker_done（任务实际已完成），需 coordinator `send`
+   补交——编排层摩擦，与 memcore 无关。
+3. 首次派发 opencode launcher 报 `agent_unconfigured` 被禁用，改用 opencode2 成功。
+
+## 十二、结论
 
 v0.1 的全部结构类守则已通过数据库约束 + 工具面强制落地，并在本机、远端、跨机共享、对抗、崩溃/停机五个维度验证通过。TS 迁移后全量复测等效通过。v0.2.1 补齐双通道入库与 agent 报告制后，系统达到「可日常使用」状态：入库、升格、归档、白名单全部收敛到人工 CLI；agent 保持报告者角色，观察期数据将裁决暂存区最终去留；命中率复测通过后形成「协议级发现」的最终结论。
+
+v0.2.2 补上 created_by 归因链后，跨 agent 端到端实测（Orca 派发 opencode2、最简真人提示词）取得 5/5 条目级召回、零幻觉的结果——检索纪律（mem_search → mem_read）在不透露任何种子信息的前提下自发执行，「协议级发现」得到跨 agent 场景的复证。

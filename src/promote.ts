@@ -61,13 +61,13 @@ const human = (): string => {
 
 if (args.values.list) {
   const rows = (
-    await q(`SELECT id, summary, topic, scope, occurrence_count, source_desc, created_at
+    await q(`SELECT id, summary, topic, scope, occurrence_count, source_desc, created_by, created_at
     FROM staging_memories WHERE status='active' ORDER BY occurrence_count DESC, updated_at DESC`)
   ).rows;
   console.log(`暂存区 ${rows.length} 条（按出现次数排）：`);
   for (const r of rows) {
     console.log(` #${r.id} [${r.topic}/${r.scope}] x${r.occurrence_count} ${r.summary}`);
-    console.log(`     来源: ${r.source_desc}`);
+    console.log(`     来源: ${r.source_desc}  归因: ${r.created_by}`);
   }
   process.exit(0);
 }
@@ -108,9 +108,9 @@ if (args.values.direct) {
   await q('BEGIN');
   try {
     const r = await q(
-      `INSERT INTO core_memories (content, summary, topic, scope, source_evidence_id, source_desc, promoted_by, inject)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [content, summary, topic, scope, eid || null, sourceDesc, actor, !!args.values.inject],
+      `INSERT INTO core_memories (content, summary, topic, scope, source_evidence_id, source_desc, promoted_by, created_by, inject)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+      [content, summary, topic, scope, eid || null, sourceDesc, actor, actor, !!args.values.inject],
     );
     await log(actor, 'promote_direct', 'core_memories', r.rows[0].id, 'direct channel');
     await q('COMMIT');
@@ -146,7 +146,7 @@ if (sid) {
     const claim = await q(
       `UPDATE staging_memories SET status='promoted', updated_at=now()
        WHERE id=$1 AND status='active'
-       RETURNING content, summary, topic, scope, source_evidence_id, source_desc`,
+       RETURNING content, summary, topic, scope, source_evidence_id, source_desc, created_by`,
       [sid],
     );
     if (!claim.rows.length) {
@@ -155,10 +155,11 @@ if (sid) {
       process.exit(1);
     }
     const s = claim.rows[0];
+    // created_by 继承暂存区首创作者（provenance 归因）；promoted_by 仍是升格人，两者分离
     const r = await q(
-      `INSERT INTO core_memories (content, summary, topic, scope, source_evidence_id, source_desc, promoted_by, inject)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [s.content, summary, s.topic, s.scope, s.source_evidence_id, s.source_desc, actor, !!args.values.inject],
+      `INSERT INTO core_memories (content, summary, topic, scope, source_evidence_id, source_desc, promoted_by, created_by, inject)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+      [s.content, summary, s.topic, s.scope, s.source_evidence_id, s.source_desc, actor, s.created_by || actor, !!args.values.inject],
     );
     await log(actor, 'promote', 'core_memories', r.rows[0].id, `from staging #${sid}`);
     await q('COMMIT');
