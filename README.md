@@ -7,7 +7,7 @@
 
 - 语言：TypeScript（Node ≥ 20），唯一运行依赖 `pg` + 一个 PostgreSQL 17
 - 形态：MCP server（agent 通道）+ CLI（人工通道）+ 三层测试脚本
-- 当前版本：v0.2.2（双通道入库 + created_by 归因链）
+- 当前版本：v0.3.0（OKF 字段 + Grounded Claims + wiki 导出，吸收 OpenWiki 格式与核对标准）
 
 ## 设计原则
 
@@ -71,12 +71,13 @@ direct 直传时两者同为直传者。归因只用于 provenance 展示与审�
 | 工具 | 作用 |
 |---|---|
 | `mem_evidence` | 写证据区（append-only，出处链） |
-| `mem_stage` | 写待定箱（经人指示；硬校验元数据 + 去重归并） |
-| `mem_search` | 两区同查，只回 summary + 分层 + 命中计数 |
-| `mem_read` | 按 id 拉全文（含出处链） |
-| `mem_report` | 库况报告：各区数量、待定箱高频升格候选 |
+| `mem_stage` | 写待定箱（经人指示；硬校验元数据 + 去重归并；v0.3 支持 `tags`） |
+| `mem_search` | 两区同查，只回 summary + 分层 + 命中计数；v0.3 tags 命中排序优先 |
+| `mem_read` | 按 id 拉全文（含出处链）；v0.3 读 core 自动校验 claims（过期标 stale） |
+| `mem_report` | 库况报告：各区数量、待定箱高频升格候选、v0.3 claims 校验统计 |
 
 注意：MCP 工具面**不提供** direct 等价物——人工直传只能走 CLI，agent 无法代跑。
+五个工具均声明 `actor` 参数（调用方标识，全程可归因到 write_log）。
 
 命中率设计：server 在 MCP `initialize` 响应里带协议标准的 `instructions` 字段，
 主流 MCP 客户端（OpenCode / Claude Code / LobeHub 等）会随握手注入给模型，
@@ -100,6 +101,27 @@ direct 直传时两者同为直传者。归因只用于 provenance 展示与审�
 行为守则 skill（供 agent 会话加载）：[`skills/memory-injection-rules/SKILL.md`](skills/memory-injection-rules/SKILL.md)，
 复制到 `~/.config/opencode/skills/memory-injection-rules/` 即可。
 
+## v0.3 新增：OKF 字段 + Grounded Claims + wiki 导出
+
+吸收 [OpenWiki](https://github.com/langchain-ai/openwiki) 的「格式与核对标准」（底座仍是 PG，
+考察结论见 [`OPENWIKI-INTEGRATION-ASSESSMENT.md`](OPENWIKI-INTEGRATION-ASSESSMENT.md)）：
+
+1. **OKF v0.2 兼容字段**：core 记忆带 `okf_type`（Reference/HowTo/Decision/Event/Person/Organization）、
+   `tags`（受控标签，结构化检索字段——mem_search 中 tags 命中排序优先，缓解摘要措辞敏感的漏召回）、
+   `verified_at`（人工升格核验时间）。存量行自动回填 `okf_type='Reference'`、`tags=[topic]`。
+2. **Grounded Claims**（`claims` 表）：精品记忆的事实级证据 + 内容 hash。三档证据指针：
+   - `repo://<绝对路径>#Lx-Ly` —— 源码/文件证据，校验=重读行区间重算 hash
+   - `memcore://evidence/<id>` —— 库内证据，校验=重读 evidence 重算 hash
+   - `ov://<OpenViking uri>` —— 无版本通道，仅存快照 hash，校验跳过（诚实标注）
+   校验触发：`mem_read` 读 core 时自动跑（变了标 stale、改回标 confirmed），或主动巡检
+   `npm run verify-claims`。记忆过期从「靠人翻」变成「hash 比对自动点名」。
+3. **OKF wiki 导出**：`npm run export-wiki` 把 core 区导出成 OKF v0.2 wiki 目录
+   （frontmatter + `.claims/*.json` sidecar + index.md），`npx openwiki visualize <dir>`
+   直接可得图谱阅读器，`--export` 静态页可发团队只读共享。
+4. **custom-mcp 反向接入**：OpenWiki 侧 `~/.openwiki/connectors/custom-mcp/config.json` 指向
+   memcore stdio server，运维 wiki 生成时把 memcore 当只读知识源（工具发现 + 只读操作执行已实测）。
+   注意：写封锁靠配置放行清单（readOnlyOperations 只列只读工具），不是协议强制。
+
 ## 人工通道（direct 直传 + 升格 CLI）
 
 ```bash
@@ -111,6 +133,15 @@ node dist/promote.js --direct --file notes.md --summary "..." --topic "..." --by
 node dist/promote.js --direct ... --evidence-id 3      # 挂证据区出处链
 node dist/promote.js --direct ... --inject             # 同时开出口白名单（默认 false）
 node dist/promote.js --direct ... --dry-run            # 演习不落库
+
+# —— v0.3 新增：OKF 字段与 Grounded Claims ——
+node dist/promote.js --direct ... --tags "标签1,标签2" --okf-type Decision   # OKF 字段（默认 Reference）
+node dist/promote.js --direct ... --claim "事实文本|repo://C:/path/file.ts#L10-L48"  # 挂 claim（可重复）
+node dist/promote.js --add-claim 5 --claim "事实|memcore://evidence/3" --by sunzy  # 给已有精品条目挂 claim
+node dist/promote.js --list-claims 5                        # 看某条精品记忆的 claims
+node dist/promote.js --retract-claim 2 --by sunzy           # 退役某条 claim
+npm run verify-claims                                       # 全量 claims 巡检（hash 比对）
+npm run export-wiki                                         # core 区导出 OKF wiki（claims sidecar）
 
 # —— 升格与维护（原通道不变）——
 node dist/promote.js --list                                  # 浏览待定箱（按出现次数排）
@@ -162,7 +193,10 @@ node dist/init-pg.js
 - [x] v0.2.2：created_by 归因链（首创作者/升格人分离）+ 跨 agent 端到端召回实测
   （Orca 派发 opencode2 最简真人提示词，5 条活动运营种子 5/5 全召回、要点零幻觉，
   见 TESTREPORT.md 第十一章）
-- [ ] v0.3：scope 分权（个人暂存私有 → 团队 → general）、supersede 冲突状态标记（版本化
+- [x] v0.3：OKF v0.2 字段（okf_type/tags/verified_at）+ Grounded Claims（三档证据指针 +
+  mem_read 自动校验）+ export-wiki（OKF wiki 导出）+ custom-mcp 反向接入 + 五工具 actor 声明
+  （OpenWiki 特性吸收，见 OPENWIKI-INTEGRATION-ASSESSMENT.md）
+- [ ] v0.4：scope 分权（个人暂存私有 → 团队 → general）、supersede 冲突状态标记（版本化
   revisions，参考 cognee FactConflict）、战绩自动积累（反馈权重记账）、evidence_grade 正式成列
 - [ ] pgvector 检索（>1 万条再上，schema 已留口子）
 

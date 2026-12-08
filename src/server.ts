@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { pool } from './db.js';
+import { evidenceState, verdictOf } from './claims.js';
 
 const db: Pool = pool();
 db.on('error', () => {}); // Postgres 断连/重启时不让未处理 error 事件炸掉 server，池会在下次查询时重建连接
@@ -24,6 +25,7 @@ interface MemStageArgs {
   summary?: string;
   topic?: string;
   scope?: string;
+  tags?: string[] | string;
   source_desc?: string;
   source_evidence_id?: number;
   actor?: string;
@@ -57,6 +59,7 @@ const TOOLS: ToolDef<never>[] = [
         source_type: { type: 'string', enum: ['web', 'chat', 'doc', 'tool', 'other'] },
         content: { type: 'string', description: '原始素材原文（可空）' },
         note: { type: 'string' },
+        actor: { type: 'string', description: '调用方标识，如 agent:pi-v03' },
       },
     },
   },
@@ -72,38 +75,51 @@ const TOOLS: ToolDef<never>[] = [
         summary: { type: 'string', description: '一行摘要（必填，索引载体）' },
         topic: { type: 'string', description: '主题归类，如 构建/凭据/偏好' },
         scope: { type: 'string', description: '适用范围，默认 general；限定某项目/环境时写明' },
+        tags: {
+          oneOf: [{ type: 'array', items: { type: 'string' } }, { type: 'string' }],
+          description: '受控标签（v0.3 结构化检索字段）：数组或逗号分隔字符串，如 ["promote","白名单"]',
+        },
         source_desc: { type: 'string', description: '来源描述（必填，无元数据不入库）' },
         source_evidence_id: { type: 'integer', description: '证据区条目 id（有则填）' },
-        actor: { type: 'string', description: '调用方标识，如 agent:opencode-local' },
+        actor: { type: 'string', description: '调用方标识，如 agent:pi-v03' },
       },
     },
   },
   {
     name: 'mem_search',
     description:
-      '查记忆索引。只返回 summary（一行一条），命中后用 mem_read 拉全文。精品区命中会计次（衰减依据）。',
+      '查记忆索引。只返回 summary（一行一条），命中后用 mem_read 拉全文。精品区命中会计次（衰减依据）。v0.3：tags 命中的条目排在前面。',
     inputSchema: {
       type: 'object',
       required: ['query'],
-      properties: { query: { type: 'string' }, scope: { type: 'string' } },
+      properties: {
+        query: { type: 'string' },
+        scope: { type: 'string' },
+        actor: { type: 'string', description: '调用方标识，如 agent:pi-v03' },
+      },
     },
   },
   {
     name: 'mem_read',
-    description: '按 id 拉全文（含出处链）。area: core | staging | evidence。',
+    description:
+      '按 id 拉全文（含出处链）。area: core | staging | evidence。v0.3：读 core 时自动校验该条 claims（hash 比对，过期会标 stale）。',
     inputSchema: {
       type: 'object',
       required: ['id', 'area'],
       properties: {
         id: { type: 'integer' },
         area: { type: 'string', enum: ['core', 'staging', 'evidence'] },
+        actor: { type: 'string', description: '调用方标识，如 agent:pi-v03' },
       },
     },
   },
   {
     name: 'mem_report',
-    description: '库况报告：各区数量、暂存区高频候选（升格素材）、精品区未开白名单清单。',
-    inputSchema: { type: 'object', properties: {} },
+    description: '库况报告：各区数量、暂存区高频候选（升格素材）、精品区未开白名单清单、claims 校验统计。',
+    inputSchema: {
+      type: 'object',
+      properties: { actor: { type: 'string', description: '调用方标识，如 agent:pi-v03' } },
+    },
   },
 ];
 
@@ -111,6 +127,12 @@ const TOOLS: ToolDef<never>[] = [
 const norm = (s: string | null | undefined): string => (s || '').replace(/\s+/g, ' ').trim();
 const hash = (s: string): string =>
   createHash('sha256').update(norm(s).toLowerCase()).digest('hex').slice(0, 32);
+
+// tags 归一：数组逐个清洗；字符串按逗号/空白拆。空数组 → NULL（存 '{}' 也可，统一 NULL 由 DEFAULT 兜底）
+function normTags(t: string[] | string | undefined): string[] {
+  const raw = Array.isArray(t) ? t : String(t ?? '').split(/[,，\s]+/);
+  return [...new Set(raw.map((x) => norm(x)).filter(Boolean))];
+}
 
 async function log(actor: string, action: string, table: string, rowId: number | null, detail: string | null): Promise<void> {
   await db.query('INSERT INTO write_log (actor, action, table_name, row_id, detail) VALUES ($1,$2,$3,$4,$5)', [
@@ -154,14 +176,15 @@ async function memStage(p: MemStageArgs, actor: string): Promise<{ id: number; m
   // 原子归并：并发写同内容时由 PG 唯一索引兜底（ON CONFLICT 升计数），不靠先查后插
   // created_by 只在首次插入时落（归并不覆盖）——保留首创作者归因
   const h = hash(p.content);
+  const tags = normTags(p.tags);
   const r: QueryResult = await db.query(
-    `INSERT INTO staging_memories (content, summary, topic, scope, source_evidence_id, source_desc, content_hash, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+    `INSERT INTO staging_memories (content, summary, topic, scope, tags, source_evidence_id, source_desc, content_hash, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
      ON CONFLICT (content_hash, topic) WHERE status <> 'promoted'
      DO UPDATE SET occurrence_count = staging_memories.occurrence_count + 1,
                    status = 'active', updated_at = now()
      RETURNING id, (xmax = 0) AS inserted`,
-    [p.content, norm(p.summary), p.topic, norm(p.scope) || 'general', p.source_evidence_id ?? null, p.source_desc, h, actor],
+    [p.content, norm(p.summary), p.topic, norm(p.scope) || 'general', tags, p.source_evidence_id ?? null, p.source_desc, h, actor],
   );
   const id = r.rows[0].id as number;
   const inserted = r.rows[0].inserted as boolean;
@@ -180,16 +203,25 @@ async function memSearch(
   if (!words.length) throw new Error('query 为空');
   const params: string[] = [];
   if (p.scope) params.push(p.scope);
-  const clauses = words.map((w) => {
+  const likeIdx: number[] = [];
+  for (const w of words) {
     params.push('%' + w + '%');
-    const i = params.length;
-    return `(summary ILIKE $${i} OR content ILIKE $${i})`;
-  });
-  const where = clauses.join(' AND ');
+    likeIdx.push(params.length);
+  }
+  // 摘要/正文多词 AND（v0.2 语义不动）
+  const likeAnd = likeIdx.map((i) => `(summary ILIKE $${i} OR content ILIKE $${i})`).join(' AND ');
+  // tags 任一词命中即算（v0.3 新增，缓解摘要措辞敏感的漏召回）
+  const tagOr = likeIdx
+    .map((i) => `EXISTS (SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) g WHERE g ILIKE $${i})`)
+    .join(' OR ');
+  const where = `((${likeAnd}) OR (${tagOr}))`;
   const scopeClause = p.scope ? `AND (scope = $1 OR scope = 'general')` : '';
+  const tagRank = `CASE WHEN (${tagOr}) THEN 1 ELSE 0 END`;
   const coreRows = (
     await db.query(
-      `SELECT id, summary, topic, scope, inject FROM core_memories WHERE status='active' ${scopeClause} AND ${where}`,
+      `SELECT id, summary, topic, scope, inject, tags, (${tagRank}) AS tag_match FROM core_memories
+       WHERE status='active' ${scopeClause} AND ${where}
+       ORDER BY tag_match DESC, id ASC`,
       params,
     )
   ).rows;
@@ -198,13 +230,15 @@ async function memSearch(
   }
   const stagingRows = (
     await db.query(
-      `SELECT id, summary, topic, occurrence_count, created_by FROM staging_memories WHERE status='active' ${scopeClause} AND ${where}`,
+      `SELECT id, summary, topic, occurrence_count, created_by, tags, (${tagRank}) AS tag_match FROM staging_memories
+       WHERE status='active' ${scopeClause} AND ${where}
+       ORDER BY tag_match DESC, occurrence_count DESC`,
       params,
     )
   ).rows;
   await log(actor, 'search', 'core_memories', null, p.query);
   return {
-    hint: '只回了 summary；要正文用 mem_read。core.inject=false 的条目表示未开主动注入白名单。',
+    hint: '只回了 summary；要正文用 mem_read。core.inject=false 的条目表示未开主动注入白名单。tag_match=1 表示 tags 命中（排在前面）。',
     core: coreRows,
     staging: stagingRows,
   };
@@ -213,7 +247,13 @@ async function memSearch(
 async function memRead(
   p: MemReadArgs,
   actor: string,
-): Promise<{ found: boolean; row?: Record<string, any>; evidence?: Record<string, any> | string | null }> {
+): Promise<{
+  found: boolean;
+  row?: Record<string, any>;
+  evidence?: Record<string, any> | string | null;
+  claims?: Record<string, any>[];
+  claims_hint?: string;
+}> {
   const table = { core: 'core_memories', staging: 'staging_memories', evidence: 'evidence' }[p.area];
   if (!table) throw new Error('area 必须是 core|staging|evidence');
   const r: QueryResult = await db.query(`SELECT * FROM ${table} WHERE id=$1`, [p.id]);
@@ -226,8 +266,47 @@ async function memRead(
     ]);
     source = e.rows[0] ?? null;
   }
+  // v0.3：读 core 时自动校验该条全部 claims（hash 比对）——E2E 可观测点：
+  // 控制端改掉 claim 指向的源文件后，下次 mem_read 应报 stale
+  let claims: Record<string, any>[] | undefined;
+  let claimsHint: string | undefined;
+  if (p.area === 'core') {
+    const cs: QueryResult = await db.query(
+      `SELECT id, fact, evidence_uri, evidence_hash, status, checked_at FROM claims
+       WHERE core_id=$1 AND status <> 'retracted' ORDER BY id`,
+      [p.id],
+    );
+    claims = [];
+    for (const c of cs.rows) {
+      const state = await evidenceState(c.evidence_uri, (sql, params) => db.query(sql, params));
+      const v = verdictOf(state, c.evidence_hash, c.status);
+      let changed = false;
+      if (v.nextStatus && v.nextStatus !== c.status) {
+        await db.query('UPDATE claims SET status=$1, checked_at=now() WHERE id=$2', [v.nextStatus, c.id]);
+        changed = true;
+      } else {
+        await db.query('UPDATE claims SET checked_at=now() WHERE id=$1', [c.id]);
+      }
+      claims.push({
+        id: c.id,
+        fact: c.fact,
+        evidence_uri: c.evidence_uri,
+        status: v.nextStatus ?? c.status,
+        was_status: c.status,
+        verdict: v.verdict,
+        changed,
+        reason: state.reason,
+      });
+    }
+    if (claims.length) {
+      const staleN = claims.filter((x) => x.status === 'stale').length;
+      claimsHint = staleN
+        ? `⚠ ${staleN}/${claims.length} 条 claim 已过期（stale）——引用本记忆前先核对证据`
+        : `${claims.length} 条 claim 校验通过`;
+    }
+  }
   await log(actor, 'read', table, p.id, null);
-  return { found: true, row, evidence: source ?? row.source_desc ?? null };
+  return { found: true, row, evidence: source ?? row.source_desc ?? null, claims, claims_hint: claimsHint };
 }
 
 async function memReport(_p: MemReportArgs, actor: string): Promise<Record<string, unknown>> {
@@ -243,6 +322,21 @@ async function memReport(_p: MemReportArgs, actor: string): Promise<Record<strin
          WHERE status='active' AND occurrence_count > 1 ORDER BY occurrence_count DESC LIMIT 10`,
       )
     ).rows,
+    claims: {
+      by_status: (
+        await db.query(`SELECT status, count(*)::int n FROM claims GROUP BY status ORDER BY status`)
+      ).rows,
+      stale_明细: (
+        await db.query(
+          `SELECT id, core_id, fact, evidence_uri FROM claims WHERE status='stale' ORDER BY id LIMIT 10`,
+        )
+      ).rows,
+      最近校验: (
+        await db.query(
+          `SELECT id, core_id, status, checked_at FROM claims WHERE checked_at IS NOT NULL ORDER BY checked_at DESC LIMIT 5`,
+        )
+      ).rows,
+    },
     最近写入: (
       await db.query('SELECT ts, actor, action, table_name, row_id FROM write_log ORDER BY ts DESC LIMIT 15')
     ).rows,
@@ -252,7 +346,7 @@ async function memReport(_p: MemReportArgs, actor: string): Promise<Record<strin
 }
 
 // ---------- MCP stdio（newline-delimited JSON-RPC）----------
-const SERVER_INFO = { name: 'memcore', version: '0.2.2' } as const;
+const SERVER_INFO = { name: 'memcore', version: '0.3.0' } as const;
 
 interface RpcMessage {
   jsonrpc?: string;

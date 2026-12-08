@@ -1,6 +1,6 @@
 {
   "name": "memcore",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "精品上下文记忆库：守则的强制点（真 PostgreSQL + MCP + 人工升格 CLI）",
   "type": "module",
   "engines": {
@@ -13,7 +13,9 @@
     "test:adv": "node adversarial.mjs",
     "test:shared": "node shared-test.mjs",
     "test:remote-w": "node remote-w.mjs",
-    "mutation": "node mutation-test.mjs"
+    "mutation": "node mutation-test.mjs",
+    "export-wiki": "node dist/export-wiki.js",
+    "verify-claims": "node dist/verify-claims.js"
   },
   "dependencies": {
     "pg": "^8.13.0"

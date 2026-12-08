@@ -6,6 +6,8 @@ pgdata/
 pgsql/
 pg.log
 mutation-out/
+wiki/
+wiki-visualize/
 
 # 旧 JS 归档（不入公开仓）
 legacy/

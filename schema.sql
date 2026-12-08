@@ -62,3 +62,31 @@ CREATE TABLE IF NOT EXISTS write_log (          -- 操作日志：谁/何时/动
   row_id  INTEGER,
   detail  TEXT
 );
+
+-- ============ v0.3.0：OKF 字段 + Grounded Claims（吸收 OpenWiki 格式与核对标准） ============
+-- OKF v0.2 兼容字段：okf_type（Reference/HowTo/...）、tags（受控词表，结构化检索字段）、
+-- verified_at（人工升格核验时间）。存量行回填：okf_type='Reference'，tags=[topic]。
+ALTER TABLE staging_memories ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE core_memories   ADD COLUMN IF NOT EXISTS okf_type TEXT;
+ALTER TABLE core_memories   ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE core_memories   ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+UPDATE core_memories SET okf_type = 'Reference' WHERE okf_type IS NULL;
+UPDATE core_memories SET tags = ARRAY[topic] WHERE tags = '{}';
+
+-- Grounded Claims：事实级证据 + 内容 hash（机制同 OpenWiki .claims sidecar）。
+-- evidence_uri 三档：
+--   repo://<绝对路径>#Lx-Ly   —— 源码/文件证据，校验=重读行区间重算 hash
+--   memcore://evidence/<id>   —— 库内证据，校验=重读 evidence.content 重算 hash
+--   ov://<OpenViking uri>     —— 无版本通道，仅存建立时快照 hash，校验跳过（诚实标注）
+CREATE TABLE IF NOT EXISTS claims (
+  id            SERIAL PRIMARY KEY,
+  core_id       INTEGER NOT NULL REFERENCES core_memories(id),
+  fact          TEXT NOT NULL,                  -- 这条记忆依赖的具体事实
+  evidence_uri  TEXT NOT NULL,                  -- 证据指针（见上三档）
+  evidence_hash TEXT,                           -- 建立时的证据内容 hash（快照）
+  status        TEXT NOT NULL DEFAULT 'active', -- active | stale | confirmed | retracted
+  checked_at    TIMESTAMPTZ,                    -- 最近一次校验时间
+  created_by    TEXT NOT NULL DEFAULT 'human:unknown',
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_claims_core ON claims (core_id);
