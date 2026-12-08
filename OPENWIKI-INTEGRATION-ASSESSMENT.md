@@ -7,7 +7,7 @@
 
 - [实测] npm `openwiki` latest 仍为 **0.9.0**（2026-11-05 发布），前调结论未过时。
 - [源码] 形态：LangChain 出品的本地 CLI（DeepAgents 驱动），把代码仓库/知识源**生成**成 Markdown wiki（`openwiki/` 目录），个人模式落 `~/.openwiki`（`src/config/openwiki-home.ts:14`）。
-- [源码] 存储=**纯文件**：`fs/promises writeFile` 写页面（`src/generation/run-state.ts:2`、`src/claims/brains/code/store.ts:280`），证据存 `.claims/` sidecar（`store.ts:116,357`），历史靠 git。
+- [源码] 存储=**纯文件**：`fs/promises writeFile` 写页面（`src/generation/run-state.ts:2`、`src/claims/brains/code/store.ts:280`），证据存 `.claims/` sidecar（`store.ts:116,357`）。**git 不是它的机制**：全仓无任何 git init/add/commit 操作（唯一 "git add" 在它生成的 Actions workflow 模板字符串里）；code 模式借宿主仓库的 git（dogfood 实测 54 个文件含 22 个 claims JSON 被 git 跟踪，提交靠人或其生成的定时 workflow），personal 模式落 `~/.openwiki/wiki`（`src/config/openwiki-home.ts:46`）**纯目录、无版本控制**。
 - [源码] MCP 共 10 工具（`src/integrations/core/protocol.ts:15-24`）：4 个只读检索 + 6 个 **wiki 生成会话生命周期**（begin/submit_plan/next_page/inspect_claims/submit_page/finish）——后者是「生成一页 wiki」的流水线，**不是任意记录写入口**。
 - [源码] 检索=进程内全量扫描：`searchWiki`（`src/retrieval/wiki.ts:507`）遍历所有页面 → marked 分节 → 词项排序，**无索引、无数据库**。
 - [源码] 服务面：全仓仅 3 处 http server（可视化 loopback、OAuth 回调），**无 REST API、无服务端、无多用户、无权限**。
