@@ -1,0 +1,3 @@
+# W03 种子文件 A（不要改动本文件）
+W03-FACT-A: memcore v0.3 的 tags 字段用于受控词表检索
+W03-FACT-B: 本行是 stale 实测行，控制端可能会修改
