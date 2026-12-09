@@ -196,6 +196,7 @@ node dist/init-pg.js
 - [x] v0.3：OKF v0.2 字段（okf_type/tags/verified_at）+ Grounded Claims（三档证据指针 +
   mem_read 自动校验）+ export-wiki（OKF wiki 导出）+ custom-mcp 反向接入 + 五工具 actor 声明
   （OpenWiki 特性吸收，见 OPENWIKI-INTEGRATION-ASSESSMENT.md）
+- [ ] 待办：方面级召回率复测（54 轮同等规模，验证 v0.3 tags 通道对比 v0.2.2 方面级 55.6% 的实际收益）
 - [ ] v0.4：scope 分权（个人暂存私有 → 团队 → general）、supersede 冲突状态标记（版本化
   revisions，参考 cognee FactConflict）、战绩自动积累（反馈权重记账）、evidence_grade 正式成列
 - [ ] pgvector 检索（>1 万条再上，schema 已留口子）
