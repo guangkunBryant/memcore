@@ -57,7 +57,7 @@ direct 直传时两者同为直传者。归因只用于 provenance 展示与审�
 - **入库双通道**（v0.2.1）：① 人主动上传 → `promote.js --direct` 一条命令直达精品区
   （`inject` 默认 false 软着陆）；② 暂不定级 → 经人指示落暂存区（待定箱）攒
   `occurrence_count`，日后人工升格。agent 从「写者」降为「报告者」：
-  发现经验收尾报告一句，人拍板分流，且**永远不能代跑 direct**。
+  发现经验收尾报告一句，人拍板分流；人确认入库后 agent 备料展示全文、经用户二次确认可受托代跑 direct（--by 用户名，归因受托执行）。
 - **写路径（待定箱）**：来源是网页/文档 → 先落 `evidence` 拿 id → `mem_stage` 带
   `source_evidence_id`（缺 summary/source_desc/topic 直接被拒）；同 `content_hash+topic`
   重复出现自动归并、`occurrence_count+1`。
