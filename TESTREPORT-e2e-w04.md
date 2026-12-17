@@ -64,6 +64,7 @@
 
 ## 待处置
 
-- 种子 #19-#34 保留 or 归档：待用户拍板
-- pi/oc2 worktree、hermes w04 终端清理：待执行
-- 本报告 OpenViking 登记（工具面恢复后）
+- 种子 #19-#34 保留 or 归档：待用户拍板（2026-12-17 注：执行需先恢复 PG——当前本机 postgres 未运行，pgdata/ 数据未动）
+- ~~pi/oc2 worktree、hermes w04 终端清理~~ ✅ 2026-12-17：两个 worktree 与分支已删（commit 均已并入 main，工作树无未提交内容）；hermes w04 终端已不存在（服务器重启清除，现存 hermes 终端属其他会话，未动）
+- ~~本报告 OpenViking 登记~~ ✅ 已登记 `viking://resources/运营AI_Native平台/research/TESTREPORT-e2e-w04`
+- 勘误：审计节所述「144 判定点逐条 JSONL」明细与播种脚本 seed.mjs 已不可在磁盘定位（测试工作目录未持久化）；可复核证据以本报告与 write_log DB 审计为准（恢复 PG 后可查）
